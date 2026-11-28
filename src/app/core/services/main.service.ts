@@ -53,16 +53,18 @@ export class MainService {
 
   post(endPoint: string, data: any): Observable<any> {
     this.token = localStorage.getItem('token')!;
+    const sep = endPoint.includes('?') ? '&' : '?';
     return this.http.post(
-      this.baseUrl + endPoint + `?token=${this.token}`,
+      this.baseUrl + endPoint + `${sep}token=${this.token}`,
       data,
     );
   }
 
   delete(endPoint: string, id: number) {
     this.token = localStorage.getItem('token')!;
+    const sep = endPoint.includes('?') ? '&' : '?';
     return this.http.get(
-      this.baseUrl + endPoint + `?id=${id}&token=${this.token}`,
+      this.baseUrl + endPoint + `${sep}id=${id}&token=${this.token}`,
     );
   }
 

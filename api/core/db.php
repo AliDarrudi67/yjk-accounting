@@ -5,7 +5,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', 1);
 include('jdf.php');
 try {
-  $pdo = new PDO("mysql:host=localhost;dbname=yjk-accounting", "root", "");
+  $pdo = new PDO("mysql:host=localhost;dbname=yjk_accounting", "root", "");
   $pdo->exec('set names utf8');
 } catch (PDOException $e) {
   echo $e->getMessage();

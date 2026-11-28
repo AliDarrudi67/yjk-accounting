@@ -65,7 +65,7 @@ $adminId = $admin['id'];
 $response['admin'] = [
    'id'       => (int)$admin['id'],
    'username' => $admin['username'],
-   'created'  => $admin['created']
+   'created'  => $admin['created_at']
 ];
 
 echo json_encode($response);

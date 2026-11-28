@@ -1,9 +1,9 @@
+import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { RouterModule } from '@angular/router';
-import {
-  AttendanceService,
-  Punch,
-} from '../../core/services/attendance.service';
+import { catchError, map, of } from 'rxjs';
+import { ApiEndpoints } from '../../core/config/apiEndpoints';
+import { MainService } from '../../core/services/main.service';
 import {
   clock,
   dayNet,
@@ -16,6 +16,21 @@ import {
   ymd,
 } from '../../core/utils/attendance.utils';
 
+/** شکل خام پاسخ اندپوینت */
+interface PunchDto {
+  id: number;
+  user_id: number;
+  punch_date: string; // YYYY-MM-DD
+  punch_time: string; // HH:mm:ss
+}
+
+/** شکل نرمال‌شده داخلی (همان Punch قبلی) */
+export interface Punch {
+  id: number;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:mm
+}
+
 @Component({
   selector: 'app-dashboard',
   standalone: true,
@@ -24,7 +39,7 @@ import {
   styleUrl: './dashboard.component.scss',
 })
 export class DashboardComponent {
-  private svc = inject(AttendanceService);
+  private http = inject(HttpClient);
 
   readonly fa = fa;
   readonly dur = dur;
@@ -33,9 +48,42 @@ export class DashboardComponent {
   editingId = signal<number | null>(null);
   editTime = signal('');
 
-  constructor() {
+  /** لیست ترددها از سرور */
+  punches = signal<Punch[]>([]);
+  loading = signal(false);
+  error = signal<string | null>(null);
+
+  constructor(private mainService: MainService) {
     const t = setInterval(() => this.now.set(new Date()), 30_000);
     inject(DestroyRef).onDestroy(() => clearInterval(t));
+
+    this.load();
+  }
+
+  /** دریافت داده از اندپوینت */
+  load() {
+    this.loading.set(true);
+    this.error.set(null);
+    this.mainService
+      .get(ApiEndpoints.punche.list)
+      .pipe(
+        map((rows) =>
+          rows.map((r: any) => ({
+            id: r.id,
+            date: r.punch_date,
+            time: r.punch_time.slice(0, 5), // HH:mm
+          })),
+        ),
+        catchError((e) => {
+          this.error.set('خطا در دریافت ترددها');
+          console.error(e);
+          return of([] as Punch[]);
+        }),
+      )
+      .subscribe((rows) => {
+        this.punches.set(rows);
+        this.loading.set(false);
+      });
   }
 
   today = computed(() => ymd(this.now()));
@@ -46,8 +94,7 @@ export class DashboardComponent {
   );
 
   todayPunches = computed(() =>
-    this.svc
-      .punches()
+    this.punches()
       .filter((p) => p.date === this.today())
       .sort((a, b) => a.time.localeCompare(b.time)),
   );
@@ -74,10 +121,8 @@ export class DashboardComponent {
   times = computed(() => this.todayPunches().map((p) => p.time));
   isInside = computed(() => this.times().length % 2 === 1);
 
-  /** حضور خالص امروز (با احتساب زمان جاری اگر داخل هستی) */
   netToday = computed(() => dayNet(this.times(), this.nowMin()));
 
-  /** ساعت خروج پیشنهادی */
   exitInfo = computed(() => {
     const t = this.times();
     const remaining = STD_MINUTES - this.netToday();
@@ -106,11 +151,10 @@ export class DashboardComponent {
     };
   });
 
-  /** کسری / اضافه‌کار ماه شمسی جاری */
   monthBalance = computed(() => {
     const ym = jalaliYM(this.today());
     const byDate = new Map<string, string[]>();
-    for (const p of [...this.svc.punches()].sort((a, b) =>
+    for (const p of [...this.punches()].sort((a, b) =>
       a.time.localeCompare(b.time),
     )) {
       if (jalaliYM(p.date) !== ym) continue;
@@ -124,8 +168,21 @@ export class DashboardComponent {
     return { balance, days: byDate.size };
   });
 
+  // ------- عملیات نوشتن: به اندپوینت وصل کن -------
+
   register() {
-    this.svc.add(this.today(), nowHM());
+    const body = {
+      punch_date: this.today(),
+      punch_time: nowHM() + ':00',
+    };
+    this.mainService.post(ApiEndpoints.punche.add, body).subscribe({
+      next: (r) =>
+        this.punches.update((list) => [
+          ...list,
+          { id: r.id, date: r.punch_date, time: r.punch_time.slice(0, 5) },
+        ]),
+      error: (e) => console.error(e),
+    });
   }
 
   startEdit(p: Punch) {
@@ -135,7 +192,25 @@ export class DashboardComponent {
 
   saveEdit() {
     const id = this.editingId();
-    if (id !== null && this.editTime()) this.svc.update(id, this.editTime());
+    const time = this.editTime();
+    if (id === null || !time) return;
+    this.mainService
+      .post(ApiEndpoints.punche.edit, { id, punch_time: time + ':00' })
+      .subscribe({
+        next: (r) =>
+          this.punches.update((list) =>
+            list.map((p) =>
+              p.id === id
+                ? {
+                    id: r.id,
+                    date: r.punch_date,
+                    time: r.punch_time.slice(0, 5),
+                  }
+                : p,
+            ),
+          ),
+        error: (e) => console.error(e),
+      });
     this.editingId.set(null);
   }
 
@@ -144,6 +219,11 @@ export class DashboardComponent {
   }
 
   remove(id: number) {
-    if (confirm('این تردد حذف شود؟')) this.svc.remove(id);
+    if (!confirm('این تردد حذف شود؟')) return;
+    this.mainService.delete(ApiEndpoints.punche.delete, id).subscribe({
+      next: () =>
+        this.punches.update((list) => list.filter((p) => p.id !== id)),
+      error: (e) => console.error(e),
+    });
   }
 }

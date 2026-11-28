@@ -58,4 +58,10 @@ export const ApiEndpoints = {
     monthlyStat: (startDate: string, endDate: string, companyId: number) =>
       `stat/monthly-stat.php?&startDate=${startDate}&endDate=${endDate}&companyId=${companyId}`,
   },
+  punche: {
+    list: 'punche/punches.php?action=list',
+    add: 'punche/punches.php?action=add',
+    edit: 'punche/punches.php?action=edit',
+    delete: 'punche/punches.php?action=delete',
+  },
 };
