@@ -1,8 +1,6 @@
 <?php
 include '../core/db.php';
-include '../core/api.php';
 
-api_init('POST');
 global $pdo;
 
 $userId = auth_user_id();

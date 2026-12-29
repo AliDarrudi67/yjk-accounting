@@ -63,5 +63,6 @@ export const ApiEndpoints = {
     add: 'punche/punches.php?action=add',
     edit: 'punche/punches.php?action=edit',
     delete: 'punche/punches.php?action=delete',
+    daySettings: 'punche/day-settings.php',
   },
 };

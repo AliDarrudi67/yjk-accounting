@@ -1,9 +1,10 @@
 <main class="min-h-screen bg-slate-50 text-slate-800">
     <div class="mx-auto max-w-3xl space-y-5 p-4 sm:p-6">
 
-        <!-- هدر + دکمه ثبت -->
+        <!-- هدر -->
         <header
             class="flex flex-col items-center gap-4 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200 sm:flex-row sm:justify-between">
+
             <div class="text-center sm:text-right">
                 <p class="text-sm text-slate-500">{{ todayDate() }}</p>
                 <p class="mt-1 text-4xl font-bold tabular-nums">
@@ -11,80 +12,272 @@
                     fa(now().getMinutes().toString().padStart(2, '0')) }}
                 </p>
             </div>
+
             <button (click)="register()"
                 class="w-full rounded-xl bg-indigo-600 px-8 py-4 text-lg font-semibold text-white shadow transition hover:bg-indigo-700 active:scale-95 sm:w-auto">
-                ثبت ساعت
+                ثبت ساعت فعلی
             </button>
         </header>
 
-        <!-- کارت‌های آمار -->
-        <section class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <!-- آمار اصلی -->
+        <section class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
             <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
                 <p class="text-sm text-slate-500">حضور خالص امروز</p>
-                <p class="mt-2 text-2xl font-bold">{{ fa(dur(netToday())) }}</p>
-                <p class="mt-1 text-xs text-slate-400">از ۷ ساعت و ۳۰ دقیقه</p>
+                <p class="mt-2 text-2xl font-bold">
+                    {{ fa(dur(netToday())) }}
+                </p>
+                <p class="mt-1 text-xs text-slate-400">
+                    مجموع زمان حضور مفید
+                </p>
             </div>
 
             <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-                <p class="text-sm text-slate-500">{{ exitInfo().label }}</p>
-                @if (!exitInfo().done) {
-                <p class="mt-2 text-2xl font-bold tabular-nums text-indigo-600">{{ fa(exitInfo().time) }}</p>
-                } @else {
-                <p class="mt-2 text-2xl font-bold text-emerald-600">✓</p>
-                }
-                <p class="mt-1 text-xs text-slate-400">با احتساب ۷:۳۰ حضور خالص</p>
+                <p class="text-sm text-slate-500">ساعات موظفی امروز</p>
+                <p class="mt-2 text-2xl font-bold">
+                    {{ fa(dur(requiredToday())) }}
+                </p>
+                <p class="mt-1 text-xs text-slate-400">
+                    شامل تأخیرهای تأییدنشده
+                </p>
             </div>
 
-            <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-                <p class="text-sm text-slate-500">
-                    {{ monthBalance().balance >= 0 ? 'اضافه‌کار ماه جاری' : 'کسری ماه جاری' }}
-                </p>
-                <p class="mt-2 text-2xl font-bold" [class.text-emerald-600]="monthBalance().balance >= 0"
-                    [class.text-rose-600]="monthBalance().balance < 0">
-                    {{ fa(dur(monthBalance().balance)) }}
-                </p>
-                <p class="mt-1 text-xs text-slate-400">در {{ fa(monthBalance().days) }} روز ثبت‌شده</p>
+        </section>
+
+        <!-- وضعیت تأخیر -->
+        @if (lateMinutes() > 0) {
+        <section class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+
+            <div class="flex items-center justify-between gap-3">
+                <h2 class="font-semibold">وضعیت تأخیر امروز</h2>
+
+                <span class="rounded-full px-3 py-1 text-xs font-medium"
+                    [class]="lateApproved() ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
+                    {{ lateApproved() ? 'هماهنگ شده' : 'نیازمند تعیین وضعیت' }}
+                </span>
             </div>
+
+            <div class="mt-4 flex items-center justify-between">
+                <span class="text-sm text-slate-500">میزان تأخیر</span>
+                <span class="text-xl font-bold text-rose-600">
+                    {{ fa(dur(lateMinutes())) }}
+                </span>
+            </div>
+
+            @if (!lateApproved() && !lateStatusAnswered()) {
+            <div class="mt-4 rounded-xl bg-amber-50 p-4">
+                <p class="text-sm font-medium text-amber-800">
+                    آیا تأخیر امروز با واحد منابع انسانی هماهنگ شده است؟
+                </p>
+
+                <div class="mt-3 flex flex-wrap gap-2">
+                    <button (click)="setLateApproval(true)"
+                        class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700">
+                        بله، هماهنگ شده
+                    </button>
+
+                    <button (click)="setLateApproval(false)"
+                        class="rounded-lg border border-rose-200 bg-white px-4 py-2 text-sm font-medium text-rose-600 hover:bg-rose-50">
+                        خیر، هماهنگ نشده
+                    </button>
+                </div>
+            </div>
+            } @else {
+            <button (click)="changeLateApproval()" class="mt-4 text-sm text-indigo-600 hover:text-indigo-800">
+                تغییر وضعیت هماهنگی
+            </button>
+            }
+
+        </section>
+        }
+
+        <!-- کسری‌ها -->
+        <section class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+
+            <h2 class="mb-4 font-semibold">جزئیات کسری امروز</h2>
+
+            <div class="space-y-4">
+
+                <div class="flex items-center justify-between">
+                    <div>
+                        <p class="text-sm font-medium">کسری بابت تأخیر</p>
+                        <p class="text-xs text-slate-400">تأخیرهای هماهنگ‌نشده</p>
+                    </div>
+
+                    <span class="font-bold tabular-nums text-rose-600">
+                        {{ fa(dur(lateDeficit())) }}
+                    </span>
+                </div>
+
+                <div class="flex items-center justify-between">
+                    <div>
+                        <p class="text-sm font-medium">کسری بابت کمبود کارکرد</p>
+                        <p class="text-xs text-slate-400">کمبود نسبت به ساعات موظفی پایه</p>
+                    </div>
+
+                    <span class="font-bold tabular-nums text-rose-600">
+                        {{ fa(dur(workDeficit())) }}
+                    </span>
+                </div>
+
+                <div class="border-t border-slate-100 pt-4">
+                    <div class="flex items-center justify-between">
+                        <span class="font-semibold">کسری نهایی امروز</span>
+                        <span class="text-xl font-bold tabular-nums text-rose-600">
+                            {{ fa(dur(totalDeficit())) }}
+                        </span>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+        <!-- زمان خروج -->
+        <section class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+
+            <p class="text-sm text-slate-500">
+                {{ exitInfo().label }}
+            </p>
+
+            @if (!exitInfo().done) {
+            <p class="mt-2 text-3xl font-bold tabular-nums text-indigo-600">
+                {{ fa(exitInfo().time) }}
+            </p>
+            } @else {
+            <p class="mt-2 text-2xl font-bold text-emerald-600">
+                ✓ ساعت کاری تکمیل شده
+            </p>
+            }
+
+            <p class="mt-2 text-xs text-slate-400">
+                بر اساس ساعات موظفی و تأخیر امروز
+            </p>
+        </section>
+
+        <!-- تراز ماهانه -->
+        <section class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+
+            <h2 class="font-semibold">تراز ماه جاری</h2>
+
+            <p class="mt-3 text-3xl font-bold" [class.text-emerald-600]="monthBalance().balance >= 0"
+                [class.text-rose-600]="monthBalance().balance < 0">
+
+                {{ monthBalance().balance >= 0 ? '+' : '-' }}{{ fa(dur(Math.abs(monthBalance().balance))) }}
+            </p>
+
+            <p class="mt-2 text-xs text-slate-400">
+                در {{ fa(monthBalance().days) }} روز ثبت‌شده
+            </p>
+        </section>
+
+        <!-- ثبت چند تردد دستی -->
+        <section class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+
+            <div class="flex items-center justify-between">
+                <h2 class="font-semibold">ثبت دستی ترددها</h2>
+
+                <button (click)="addManualPunch()"
+                    class="rounded-lg bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-100">
+                    + افزودن ردیف
+                </button>
+            </div>
+
+            <p class="mt-2 text-xs text-slate-400">
+                برای ثبت چند تردد فراموش‌شده، ساعت‌ها را وارد کن.
+            </p>
+
+            @for (item of manualPunches(); track item.id) {
+            <div class="mt-3 flex items-center gap-2">
+
+                <input type="time" [value]="item.time" (input)="updateManualPunch(item.id, $any($event.target).value)"
+                    class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-400" />
+
+                <button (click)="removeManualPunch(item.id)"
+                    class="rounded-lg px-3 py-2 text-rose-600 hover:bg-rose-50">
+                    حذف
+                </button>
+            </div>
+            }
+
+            @if (manualPunches().length > 0) {
+            <button (click)="submitManualPunches()"
+                class="mt-4 w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">
+                ثبت همه ترددها
+            </button>
+            }
+
         </section>
 
         <!-- ترددهای امروز -->
         <section class="rounded-2xl bg-white shadow-sm ring-1 ring-slate-200">
-            <h2 class="border-b border-slate-100 px-5 py-4 font-semibold">ترددهای امروز</h2>
+
+            <h2 class="border-b border-slate-100 px-5 py-4 font-semibold">
+                ترددهای امروز
+            </h2>
 
             @if (rows().length === 0) {
-            <p class="px-5 py-10 text-center text-sm text-slate-400">هنوز تردّدی ثبت نشده است.</p>
+            <p class="px-5 py-10 text-center text-sm text-slate-400">
+                هنوز ترددی ثبت نشده است.
+            </p>
             } @else {
+
             <ul class="divide-y divide-slate-100">
+
                 @for (r of rows(); track r.id) {
                 <li class="px-5 py-3">
+
                     <div class="flex items-center justify-between gap-3">
+
                         <div class="flex items-center gap-3">
+
                             <span class="rounded-full px-3 py-1 text-xs font-medium"
                                 [class]="r.isIn ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'">
                                 {{ r.isIn ? 'ورود' : 'خروج' }}
                             </span>
 
                             @if (editingId() === r.id) {
+
                             <input type="time" [value]="editTime()" (input)="editTime.set($any($event.target).value)"
                                 class="rounded-lg border border-slate-300 px-2 py-1 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-400" />
+
                             } @else {
-                            <span class="text-lg font-semibold tabular-nums">{{ fa(r.time) }}</span>
+
+                            <span class="text-lg font-semibold tabular-nums">
+                                {{ fa(r.time) }}
+                            </span>
+
                             }
                         </div>
 
                         <div class="flex items-center gap-1 text-sm">
+
                             @if (editingId() === r.id) {
+
                             <button (click)="saveEdit()"
-                                class="rounded-lg px-3 py-1 text-emerald-700 hover:bg-emerald-50">ذخیره</button>
+                                class="rounded-lg px-3 py-1 text-emerald-700 hover:bg-emerald-50">
+                                ذخیره
+                            </button>
+
                             <button (click)="cancelEdit()"
-                                class="rounded-lg px-3 py-1 text-slate-500 hover:bg-slate-100">انصراف</button>
+                                class="rounded-lg px-3 py-1 text-slate-500 hover:bg-slate-100">
+                                انصراف
+                            </button>
+
                             } @else {
+
                             <button (click)="startEdit(r)"
-                                class="rounded-lg px-3 py-1 text-indigo-600 hover:bg-indigo-50">ویرایش</button>
-                            <button (click)="remove(r.id)"
-                                class="rounded-lg px-3 py-1 text-rose-600 hover:bg-rose-50">حذف</button>
+                                class="rounded-lg px-3 py-1 text-indigo-600 hover:bg-indigo-50">
+                                ویرایش
+                            </button>
+
+                            <button (click)="remove(r.id)" class="rounded-lg px-3 py-1 text-rose-600 hover:bg-rose-50">
+                                حذف
+                            </button>
+
                             }
+
                         </div>
+
                     </div>
 
                     @if (!r.isIn && r.gap !== null) {
@@ -93,10 +286,15 @@
                         <span class="font-medium">{{ fa(dur(r.gap)) }}</span>
                     </p>
                     }
+
                 </li>
                 }
+
             </ul>
+
             }
+
         </section>
+
     </div>
 </main>

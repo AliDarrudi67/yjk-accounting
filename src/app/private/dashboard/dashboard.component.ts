@@ -1,34 +1,45 @@
-import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { RouterModule } from '@angular/router';
 import { catchError, map, of } from 'rxjs';
+
 import { ApiEndpoints } from '../../core/config/apiEndpoints';
 import { MainService } from '../../core/services/main.service';
+
 import {
+  calculateLateDeficit,
+  calculateLateMinutes,
+  calculateTotalDeficit,
+  calculateWorkDeficit,
   clock,
   dayNet,
   dur,
   fa,
   jalaliYM,
   nowHM,
-  STD_MINUTES,
+  requiredWorkMinutes,
   toMin,
   ymd,
 } from '../../core/utils/attendance.utils';
 
-/** شکل خام پاسخ اندپوینت */
+/** پاسخ خام اندپوینت */
 interface PunchDto {
   id: number;
   user_id: number;
-  punch_date: string; // YYYY-MM-DD
-  punch_time: string; // HH:mm:ss
+  punch_date: string;
+  punch_time: string;
 }
 
-/** شکل نرمال‌شده داخلی (همان Punch قبلی) */
+/** ساختار داخلی تردد */
 export interface Punch {
   id: number;
-  date: string; // YYYY-MM-DD
-  time: string; // HH:mm
+  date: string;
+  time: string;
+}
+
+/** تردد موقت برای ثبت دستی */
+interface ManualPunch {
+  id: number;
+  time: string;
 }
 
 @Component({
@@ -39,39 +50,55 @@ export interface Punch {
   styleUrl: './dashboard.component.scss',
 })
 export class DashboardComponent {
-  private http = inject(HttpClient);
+  private mainService = inject(MainService);
 
   readonly fa = fa;
   readonly dur = dur;
-
+  readonly Math = Math;
   now = signal(new Date());
-  editingId = signal<number | null>(null);
-  editTime = signal('');
 
-  /** لیست ترددها از سرور */
   punches = signal<Punch[]>([]);
+
   loading = signal(false);
   error = signal<string | null>(null);
 
-  constructor(private mainService: MainService) {
-    const t = setInterval(() => this.now.set(new Date()), 30_000);
-    inject(DestroyRef).onDestroy(() => clearInterval(t));
+  editingId = signal<number | null>(null);
+  editTime = signal('');
+
+  /** وضعیت هماهنگی تأخیر هر روز با منابع انسانی */
+  dayApprovals = signal<Record<string, boolean>>({});
+
+  /** ترددهای موقت برای ثبت دستی */
+  manualPunches = signal<ManualPunch[]>([]);
+
+  private manualId = -1;
+
+  constructor() {
+    const timer = setInterval(() => {
+      this.now.set(new Date());
+    }, 30_000);
+
+    inject(DestroyRef).onDestroy(() => clearInterval(timer));
 
     this.load();
   }
 
-  /** دریافت داده از اندپوینت */
+  /* =========================
+     دریافت ترددها
+  ========================= */
+
   load() {
     this.loading.set(true);
     this.error.set(null);
+
     this.mainService
       .get(ApiEndpoints.punche.list)
       .pipe(
-        map((rows) =>
-          rows.map((r: any) => ({
-            id: r.id,
+        map((rows: PunchDto[]) =>
+          (rows ?? []).map((r) => ({
+            id: Number(r.id),
             date: r.punch_date,
-            time: r.punch_time.slice(0, 5), // HH:mm
+            time: r.punch_time.slice(0, 5),
           })),
         ),
         catchError((e) => {
@@ -86,64 +113,169 @@ export class DashboardComponent {
       });
   }
 
+  /* =========================
+     اطلاعات زمان
+  ========================= */
+
   today = computed(() => ymd(this.now()));
+
   nowMin = computed(() => toMin(nowHM(this.now())));
 
   todayDate = computed(() =>
-    new Intl.DateTimeFormat('fa-IR', { dateStyle: 'full' }).format(this.now()),
+    new Intl.DateTimeFormat('fa-IR', {
+      dateStyle: 'full',
+    }).format(this.now()),
   );
+
+  /* =========================
+     ترددهای امروز
+  ========================= */
 
   todayPunches = computed(() =>
     this.punches()
       .filter((p) => p.date === this.today())
-      .sort((a, b) => a.time.localeCompare(b.time)),
+      .sort((a, b) => a.time.localeCompare(b.time) || a.id - b.id),
   );
 
-  /** ردیف‌ها: زوج‌ها ورود، فردها خروج؛ برای هر خروج فاصله تا ورود بعدی */
-  rows = computed(() => {
-    const list = this.todayPunches();
-    return list.map((p, i) => {
-      const isIn = i % 2 === 0;
-      const next = list[i + 1];
-      let gap: number | null = null;
-      let live = false;
-      if (!isIn) {
-        if (next) gap = toMin(next.time) - toMin(p.time);
-        else {
-          gap = this.nowMin() - toMin(p.time);
-          live = true;
-        }
-      }
-      return { ...p, isIn, gap, live };
-    });
-  });
-
   times = computed(() => this.todayPunches().map((p) => p.time));
+
   isInside = computed(() => this.times().length % 2 === 1);
 
   netToday = computed(() => dayNet(this.times(), this.nowMin()));
 
+  /* =========================
+     محاسبه تأخیر
+  ========================= */
+
+  lateMinutes = computed(() => {
+    const firstEntry = this.times()[0];
+
+    return calculateLateMinutes(firstEntry);
+  });
+
+  /**
+   * null یعنی هنوز وضعیت هماهنگی مشخص نشده.
+   * true یعنی با منابع انسانی هماهنگ شده.
+   * false یعنی هماهنگ نشده.
+   */
+  lateApproval = computed<boolean | null>(() => {
+    const date = this.today();
+    const approvals = this.dayApprovals();
+
+    return Object.prototype.hasOwnProperty.call(approvals, date)
+      ? approvals[date]
+      : null;
+  });
+
+  lateApproved = computed(() => this.lateApproval() === true);
+
+  lateStatusAnswered = computed(() => this.lateApproval() !== null);
+
+  setLateApproval(approved: boolean) {
+    this.dayApprovals.update((current) => ({
+      ...current,
+      [this.today()]: approved,
+    }));
+  }
+
+  changeLateApproval() {
+    this.dayApprovals.update((current) => {
+      const updated = { ...current };
+      delete updated[this.today()];
+      return updated;
+    });
+  }
+
+  /* =========================
+     ساعت کاری موردنیاز
+  ========================= */
+
+  requiredToday = computed(() =>
+    requiredWorkMinutes(this.lateMinutes(), this.lateApproved()),
+  );
+
+  /** کسری ساعت کاری عادی */
+  workDeficit = computed(() => calculateWorkDeficit(this.netToday()));
+
+  /** کسری ناشی از تأخیر تأییدنشده */
+  lateDeficit = computed(() =>
+    this.lateApproved()
+      ? 0
+      : calculateLateDeficit(this.netToday(), this.lateMinutes(), false),
+  );
+
+  /** مجموع کسری */
+  totalDeficit = computed(() =>
+    calculateTotalDeficit(
+      this.netToday(),
+      this.lateMinutes(),
+      this.lateApproved(),
+    ),
+  );
+
+  /* =========================
+     ردیف‌های ورود و خروج
+  ========================= */
+
+  rows = computed(() => {
+    const list = this.todayPunches();
+
+    return list.map((p, index) => {
+      const isIn = index % 2 === 0;
+      const next = list[index + 1];
+
+      let gap: number | null = null;
+      let live = false;
+
+      if (!isIn) {
+        if (next) {
+          gap = toMin(next.time) - toMin(p.time);
+        } else {
+          gap = this.nowMin() - toMin(p.time);
+          live = true;
+        }
+      }
+
+      return {
+        ...p,
+        isIn,
+        gap,
+        live,
+      };
+    });
+  });
+
+  /* =========================
+     زمان خروج پیشنهادی
+  ========================= */
+
   exitInfo = computed(() => {
-    const t = this.times();
-    const remaining = STD_MINUTES - this.netToday();
-    if (t.length === 0) {
+    const remaining = this.requiredToday() - this.netToday();
+
+    if (remaining <= 0) {
+      return {
+        label: 'ساعت کاری امروز کامل شده',
+        time: '',
+        done: true,
+      };
+    }
+
+    if (this.times().length === 0) {
       return {
         label: 'اگر همین الان وارد شوی',
-        time: clock(this.nowMin() + STD_MINUTES),
+        time: clock(this.nowMin() + remaining),
         done: false,
       };
     }
+
     if (this.isInside()) {
-      if (remaining <= 0)
-        return { label: 'ساعت کاری امروز کامل شده', time: '', done: true };
       return {
         label: 'ساعت خروج',
         time: clock(this.nowMin() + remaining),
         done: false,
       };
     }
-    if (remaining <= 0)
-      return { label: 'ساعت کاری امروز کامل شده', time: '', done: true };
+
     return {
       label: 'اگر همین الان وارد شوی',
       time: clock(this.nowMin() + remaining),
@@ -151,79 +283,224 @@ export class DashboardComponent {
     };
   });
 
+  /* =========================
+     تراز ماهانه
+  ========================= */
+
   monthBalance = computed(() => {
-    const ym = jalaliYM(this.today());
-    const byDate = new Map<string, string[]>();
-    for (const p of [...this.punches()].sort((a, b) =>
-      a.time.localeCompare(b.time),
-    )) {
-      if (jalaliYM(p.date) !== ym) continue;
-      byDate.set(p.date, [...(byDate.get(p.date) ?? []), p.time]);
+    const currentMonth = jalaliYM(this.today());
+
+    const byDate = new Map<string, Punch[]>();
+
+    const sortedPunches = [...this.punches()].sort(
+      (a, b) =>
+        a.date.localeCompare(b.date) ||
+        a.time.localeCompare(b.time) ||
+        a.id - b.id,
+    );
+
+    for (const punch of sortedPunches) {
+      if (jalaliYM(punch.date) !== currentMonth) {
+        continue;
+      }
+
+      const current = byDate.get(punch.date) ?? [];
+      current.push(punch);
+      byDate.set(punch.date, current);
     }
+
     let balance = 0;
-    byDate.forEach((times, date) => {
+
+    byDate.forEach((dayPunches, date) => {
+      const times = dayPunches.map((p) => p.time);
+
       const live = date === this.today() ? this.nowMin() : undefined;
-      balance += dayNet(times, live) - STD_MINUTES;
+
+      const net = dayNet(times, live);
+
+      const late = calculateLateMinutes(times[0]);
+
+      const approved = this.dayApprovals()[date] === true;
+
+      const required = requiredWorkMinutes(late, approved);
+
+      balance += net - required;
     });
-    return { balance, days: byDate.size };
+
+    return {
+      balance,
+      days: byDate.size,
+    };
   });
 
-  // ------- عملیات نوشتن: به اندپوینت وصل کن -------
+  /* =========================
+     ثبت تردد فعلی
+  ========================= */
 
   register() {
     const body = {
       punch_date: this.today(),
       punch_time: nowHM() + ':00',
     };
+
     this.mainService.post(ApiEndpoints.punche.add, body).subscribe({
-      next: (r) =>
+      next: (r) => {
         this.punches.update((list) => [
           ...list,
-          { id: r.id, date: r.punch_date, time: r.punch_time.slice(0, 5) },
-        ]),
-      error: (e) => console.error(e),
+          {
+            id: Number(r.id),
+            date: r.punch_date,
+            time: r.punch_time.slice(0, 5),
+          },
+        ]);
+      },
+      error: (e) => {
+        console.error(e);
+        this.error.set('ثبت تردد انجام نشد');
+      },
     });
   }
 
-  startEdit(p: Punch) {
-    this.editingId.set(p.id);
-    this.editTime.set(p.time);
+  /* =========================
+     ویرایش تردد
+  ========================= */
+
+  startEdit(punch: Punch) {
+    this.editingId.set(punch.id);
+    this.editTime.set(punch.time);
   }
 
   saveEdit() {
     const id = this.editingId();
     const time = this.editTime();
-    if (id === null || !time) return;
+
+    if (id === null || !time) {
+      return;
+    }
+
     this.mainService
-      .post(ApiEndpoints.punche.edit, { id, punch_time: time + ':00' })
+      .post(ApiEndpoints.punche.edit, {
+        id,
+        punch_time: time + ':00',
+      })
       .subscribe({
-        next: (r) =>
+        next: (r) => {
           this.punches.update((list) =>
             list.map((p) =>
               p.id === id
                 ? {
-                    id: r.id,
+                    id: Number(r.id),
                     date: r.punch_date,
                     time: r.punch_time.slice(0, 5),
                   }
                 : p,
             ),
-          ),
-        error: (e) => console.error(e),
+          );
+
+          this.editingId.set(null);
+        },
+        error: (e) => {
+          console.error(e);
+          this.error.set('ویرایش تردد انجام نشد');
+        },
       });
-    this.editingId.set(null);
   }
 
   cancelEdit() {
     this.editingId.set(null);
+    this.editTime.set('');
   }
 
+  /* =========================
+     حذف تردد
+  ========================= */
+
   remove(id: number) {
-    if (!confirm('این تردد حذف شود؟')) return;
+    if (!confirm('این تردد حذف شود؟')) {
+      return;
+    }
+
     this.mainService.delete(ApiEndpoints.punche.delete, id).subscribe({
-      next: () =>
-        this.punches.update((list) => list.filter((p) => p.id !== id)),
-      error: (e) => console.error(e),
+      next: () => {
+        this.punches.update((list) => list.filter((p) => p.id !== id));
+      },
+      error: (e) => {
+        console.error(e);
+        this.error.set('حذف تردد انجام نشد');
+      },
+    });
+  }
+
+  /* =========================
+     ثبت دستی ترددها
+  ========================= */
+
+  addManualPunch() {
+    this.manualPunches.update((list) => [
+      ...list,
+      {
+        id: this.manualId--,
+        time: '',
+      },
+    ]);
+  }
+
+  updateManualPunch(id: number, time: string) {
+    this.manualPunches.update((list) =>
+      list.map((item) => (item.id === id ? { ...item, time } : item)),
+    );
+  }
+
+  removeManualPunch(id: number) {
+    this.manualPunches.update((list) => list.filter((item) => item.id !== id));
+  }
+
+  submitManualPunches() {
+    const items = this.manualPunches().filter((item) =>
+      /^\d{2}:\d{2}$/.test(item.time),
+    );
+
+    if (items.length === 0) {
+      this.error.set('حداقل یک ساعت معتبر وارد کنید');
+      return;
+    }
+
+    const requests = items.map((item) =>
+      this.mainService.post(ApiEndpoints.punche.add, {
+        punch_date: this.today(),
+        punch_time: item.time + ':00',
+      }),
+    );
+
+    // ثبت مستقل هر تردد؛ در صورت خطا، بقیه درخواست‌ها متوقف نمی‌شوند.
+    let completed = 0;
+    let failed = false;
+
+    requests.forEach((request) => {
+      request.subscribe({
+        next: (r) => {
+          this.punches.update((list) => [
+            ...list,
+            {
+              id: Number(r.id),
+              date: r.punch_date,
+              time: r.punch_time.slice(0, 5),
+            },
+          ]);
+
+          completed++;
+
+          if (completed === requests.length && !failed) {
+            this.manualPunches.set([]);
+            this.error.set(null);
+          }
+        },
+        error: (e) => {
+          failed = true;
+          console.error(e);
+          this.error.set('ثبت بعضی از ترددهای دستی انجام نشد');
+        },
+      });
     });
   }
 }

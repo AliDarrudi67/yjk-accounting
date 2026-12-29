@@ -1,6 +1,8 @@
+
 <?php
 
-header('Access-Control-Allow-Origin: http://localhost:4200'); // پورت فرانت
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: http://localhost:4200');
 header('Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 header('Access-Control-Allow-Credentials: true');
@@ -12,174 +14,295 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 include '../core/db.php';
 
-// ---------- احراز هویت ساده با token ----------
-$token = $_GET['token'] ?? ($_POST['token'] ?? null);
-if (!$token) {
-    http_response_code(401);
-    echo json_encode(['error' => 'token required']);
+global $pdo;
+
+/* =========================
+   Helpers
+========================= */
+
+function response($data, $status = 200)
+{
+    http_response_code($status);
+
+    echo json_encode(
+        $data,
+        JSON_UNESCAPED_UNICODE
+    );
+
     exit;
 }
 
-// توکن را به user_id نگاشت کن (نمونه: جدول sessions یا ستون token در users)
-$stmt = $pdo->prepare('SELECT id FROM users WHERE token = ? LIMIT 1');
-$stmt->execute([$token]);
-$user = $stmt->fetch(PDO::FETCH_ASSOC);
-if (!$user) {
-    http_response_code(401);
-    echo json_encode(['error' => 'invalid token']);
-    exit;
-}
-$userId = (int)$user['id'];
-
-// ---------- خواندن بدنه JSON ----------
-function body(): array
+function body()
 {
     $raw = file_get_contents('php://input');
     $data = json_decode($raw, true);
+
     return is_array($data) ? $data : [];
 }
+
+function validDate($date)
+{
+    if (!is_string($date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return false;
+    }
+
+    $parts = explode('-', $date);
+
+    return checkdate(
+        (int)$parts[1],
+        (int)$parts[2],
+        (int)$parts[0]
+    );
+}
+
+function normalizeTime($time)
+{
+    if (!is_string($time)) {
+        return false;
+    }
+
+    if (!preg_match('/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/', $time)) {
+        return false;
+    }
+
+    return strlen($time) === 5 ? $time . ':00' : $time;
+}
+
+/* =========================
+   Authentication
+========================= */
+
+$token = $_GET['token'] ?? ($_POST['token'] ?? null);
+
+if (!$token) {
+    response(['error' => 'توکن ارسال نشده است.'], 401);
+}
+
+$stmt = $pdo->prepare(
+    'SELECT id FROM users WHERE token = ? LIMIT 1'
+);
+
+$stmt->execute([$token]);
+
+$user = $stmt->fetch(PDO::FETCH_ASSOC);
+
+if (!$user) {
+    response(['error' => 'توکن نامعتبر است.'], 401);
+}
+
+$userId = (int)$user['id'];
+
+/* =========================
+   Routing
+========================= */
 
 $action = $_GET['action'] ?? '';
 $method = $_SERVER['REQUEST_METHOD'];
 
-// اگر از مسیرهای جدا استفاده می‌کنی، این بلوک را با routing خودت عوض کن.
-// اینجا فرض می‌کنیم: /api/punches.php?action=add|edit|delete
-// و برای لیست: GET /api/punches.php?action=list
-
 try {
+
     switch ($action) {
 
-        // ---------- LIST ----------
+        /* =========================
+           LIST
+        ========================= */
+
         case 'list':
+
             if ($method !== 'GET') {
-                http_response_code(405);
-                exit;
+                response(['error' => 'Method not allowed'], 405);
             }
+
             $stmt = $pdo->prepare(
-                'SELECT id, user_id, punch_date, punch_time
+                'SELECT
+                    id,
+                    user_id,
+                    punch_date,
+                    punch_time
                  FROM punches
                  WHERE user_id = ?
-                 ORDER BY punch_date, punch_time'
+                 ORDER BY
+                    punch_date ASC,
+                    punch_time ASC,
+                    id ASC'
             );
+
             $stmt->execute([$userId]);
-            echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+
+            response($stmt->fetchAll(PDO::FETCH_ASSOC));
+
             break;
 
-        // ---------- ADD ----------
+
+        /* =========================
+           ADD
+        ========================= */
+
         case 'add':
+
             if ($method !== 'POST') {
-                http_response_code(405);
-                exit;
+                response(['error' => 'Method not allowed'], 405);
             }
+
             $b = body();
+
             $date = $b['punch_date'] ?? '';
             $time = $b['punch_time'] ?? '';
 
-            if (
-                !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) ||
-                !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $time)
-            ) {
-                http_response_code(422);
-                echo json_encode(['error' => 'invalid date/time']);
-                exit;
-            }
-            if (strlen($time) === 5) $time .= ':00';
+            $normalizedTime = normalizeTime($time);
 
-            try {
-                $stmt = $pdo->prepare(
-                    'INSERT INTO punches (user_id, punch_date, punch_time)
-                     VALUES (?, ?, ?)'
-                );
-                $stmt->execute([$userId, $date, $time]);
-                $id = (int)$pdo->lastInsertId();
-
-                $stmt = $pdo->prepare(
-                    'SELECT id, user_id, punch_date, punch_time
-                     FROM punches WHERE id = ?'
-                );
-                $stmt->execute([$id]);
-                echo json_encode($stmt->fetch(PDO::FETCH_ASSOC));
-            } catch (PDOException $e) {
-                // 1062 = duplicate entry (uq_user_date_time)
-                if ($e->errorInfo[1] === 1062) {
-                    http_response_code(409);
-                    echo json_encode(['error' => 'duplicate punch']);
-                } else {
-                    throw $e;
-                }
+            if (!validDate($date) || $normalizedTime === false) {
+                response([
+                    'error' => 'تاریخ یا ساعت واردشده معتبر نیست.'
+                ], 422);
             }
+
+            /*
+             * ثبت تردد تکراری مجاز است.
+             * محدودیت یکتا در دیتابیس نیز باید حذف شده باشد.
+             */
+
+            $stmt = $pdo->prepare(
+                'INSERT INTO punches
+                    (user_id, punch_date, punch_time)
+                 VALUES (?, ?, ?)'
+            );
+
+            $stmt->execute([
+                $userId,
+                $date,
+                $normalizedTime
+            ]);
+
+            $id = (int)$pdo->lastInsertId();
+
+            $stmt = $pdo->prepare(
+                'SELECT
+                    id,
+                    user_id,
+                    punch_date,
+                    punch_time
+                 FROM punches
+                 WHERE id = ? AND user_id = ?
+                 LIMIT 1'
+            );
+
+            $stmt->execute([$id, $userId]);
+
+            response($stmt->fetch(PDO::FETCH_ASSOC), 201);
+
             break;
 
-        // ---------- EDIT ----------
+
+        /* =========================
+           EDIT
+        ========================= */
+
         case 'edit':
+
             if ($method !== 'POST') {
-                http_response_code(405);
-                exit;
+                response(['error' => 'Method not allowed'], 405);
             }
+
             $b = body();
+
             $id = isset($b['id']) ? (int)$b['id'] : 0;
             $time = $b['punch_time'] ?? '';
 
-            if ($id <= 0 || !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $time)) {
-                http_response_code(422);
-                echo json_encode(['error' => 'invalid id/time']);
-                exit;
-            }
-            if (strlen($time) === 5) $time .= ':00';
+            $normalizedTime = normalizeTime($time);
 
-            // فقط رکورد خود کاربر قابل ویرایش باشد
+            if ($id <= 0 || $normalizedTime === false) {
+                response([
+                    'error' => 'شناسه یا ساعت واردشده معتبر نیست.'
+                ], 422);
+            }
+
+            // فقط تردد متعلق به کاربر قابل ویرایش است.
             $stmt = $pdo->prepare(
-                'UPDATE punches SET punch_time = ?
+                'UPDATE punches
+                 SET punch_time = ?
                  WHERE id = ? AND user_id = ?'
             );
-            $stmt->execute([$time, $id, $userId]);
+
+            $stmt->execute([
+                $normalizedTime,
+                $id,
+                $userId
+            ]);
+
+            // rowCount ممکن است در صورت ثابت بودن مقدار صفر باشد.
+            $stmt = $pdo->prepare(
+                'SELECT
+                    id,
+                    user_id,
+                    punch_date,
+                    punch_time
+                 FROM punches
+                 WHERE id = ? AND user_id = ?
+                 LIMIT 1'
+            );
+
+            $stmt->execute([$id, $userId]);
+
+            $punch = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$punch) {
+                response(['error' => 'تردد موردنظر پیدا نشد.'], 404);
+            }
+
+            response($punch);
+
+            break;
+
+
+        /* =========================
+           DELETE
+        ========================= */
+
+        case 'delete':
+
+            if ($method !== 'GET' && $method !== 'DELETE') {
+                response(['error' => 'Method not allowed'], 405);
+            }
+
+            $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+
+            if ($id <= 0) {
+                response(['error' => 'شناسه تردد معتبر نیست.'], 422);
+            }
+
+            $stmt = $pdo->prepare(
+                'DELETE FROM punches
+                 WHERE id = ? AND user_id = ?'
+            );
+
+            $stmt->execute([$id, $userId]);
 
             if ($stmt->rowCount() === 0) {
-                // یا وجود ندارد، یا مال این کاربر نیست، یا زمان تغییری نکرده
-                $chk = $pdo->prepare(
-                    'SELECT id FROM punches WHERE id = ? AND user_id = ?'
-                );
-                $chk->execute([$id, $userId]);
-                if (!$chk->fetch()) {
-                    http_response_code(404);
-                    echo json_encode(['error' => 'not found']);
-                    exit;
-                }
+                response(['error' => 'تردد موردنظر پیدا نشد.'], 404);
             }
 
-            $stmt = $pdo->prepare(
-                'SELECT id, user_id, punch_date, punch_time
-                 FROM punches WHERE id = ? AND user_id = ?'
-            );
-            $stmt->execute([$id, $userId]);
-            echo json_encode($stmt->fetch(PDO::FETCH_ASSOC));
+            response([
+                'ok' => true,
+                'deleted' => $stmt->rowCount()
+            ]);
+
             break;
 
-        // ---------- DELETE ----------
-        case 'delete':
-            // چون سرویس فرانت با GET صدا می‌زند:
-            if ($method !== 'GET' && $method !== 'DELETE') {
-                http_response_code(405);
-                exit;
-            }
-            $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
-            if ($id <= 0) {
-                http_response_code(422);
-                echo json_encode(['error' => 'invalid id']);
-                exit;
-            }
-            $stmt = $pdo->prepare(
-                'DELETE FROM punches WHERE id = ? AND user_id = ?'
-            );
-            $stmt->execute([$id, $userId]);
-            echo json_encode(['ok' => true, 'deleted' => $stmt->rowCount()]);
-            break;
+
+        /* =========================
+           UNKNOWN ACTION
+        ========================= */
 
         default:
-            http_response_code(404);
-            echo json_encode(['error' => 'unknown action']);
+
+            response(['error' => 'عملیات نامعتبر است.'], 404);
     }
 } catch (Throwable $e) {
-    http_response_code(500);
-    echo json_encode(['error' => 'server error', 'detail' => $e->getMessage()]);
+
+    error_log('Punch API Error: ' . $e->getMessage());
+
+    response([
+        'error' => 'خطای داخلی سرور رخ داده است.'
+    ], 500);
 }
